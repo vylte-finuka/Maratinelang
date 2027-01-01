@@ -1,0 +1,47 @@
+name: Maratine - paquet corrige
+
+# Remplace le paquet Chocolatey de la release v0.1.0-beta par le meme paquet avec
+# le simulateur corrige (Slura 01012719). Lancement manuel uniquement.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: maratine-paquet-corrige
+
+jobs:
+  remplacer:
+    if: github.repository == 'vylte-finuka/Maratinelang'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v0.1.0-beta
+      NOM: maratine.0.1.0-beta.nupkg
+      ANCIEN: 8eb8531cd3091fbd10fda460d4c5e7e987ab444bd60d182b985330f4cf51748a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/maratine
+      - name: Telecharger le paquet actuel et verifier son empreinte
+        run: |
+          gh release download "$TAG" --pattern "$NOM" --dir ancien
+          echo "$ANCIEN  ancien/$NOM" | sha256sum --check
+      - name: Corriger le simulateur
+        run: python3 .github/maratine/corriger_paquet.py "ancien/$NOM" "nouveau/$NOM"
+      - name: Envoyer sous un nom provisoire, verifier, puis remplacer
+        run: |
+          NEUF=$(sha256sum "nouveau/$NOM" | cut -d' ' -f1)
+          mv "nouveau/$NOM" "nouveau/provisoire.nupkg"
+          gh release upload "$TAG" nouveau/provisoire.nupkg --clobber
+          REL="repos/$GH_REPO/releases/tags/$TAG"
+          ligne() { gh api "$REL" --jq ".assets[] | select(.name==\"$1\") | .$2"; }
+          test "$(ligne provisoire.nupkg digest)" = "sha256:$NEUF"
+          ID=$(ligne provisoire.nupkg id)
+          gh release delete-asset "$TAG" "$NOM" --yes
+          gh api -X PATCH "repos/$GH_REPO/releases/assets/$ID" -f name="$NOM" --jq .name
+          gh release view "$TAG" --json body --jq .body | sed "s/$ANCIEN/$NEUF/g" > notes.md
+          gh release edit "$TAG" --notes-file notes.md
+          echo "Paquet remplace. SHA-256 : $NEUF" | tee -a "$GITHUB_STEP_SUMMARY"
